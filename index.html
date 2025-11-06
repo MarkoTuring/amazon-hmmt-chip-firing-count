@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Chip Distributions on a 3-Regular Tree</title>
+<style>
+  :root {
+    --bg: #f7f7fb; --card: #ffffff; --ink:#111827; --muted:#6b7280;
+    --line:#e5e7eb; --accent:#2563eb; --ok:#16a34a; --bad:#b91c1c;
+  }
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+    font-family: system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;}
+  .wrap{max-width: 1100px; margin: 24px auto; padding: 0 16px;}
+  h1{font-size: 22px; margin: 0 0 12px;}
+  .card{background:var(--card); border-radius:16px; box-shadow:0 8px 28px rgba(0,0,0,.06); padding:16px;}
+  .controls{display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;}
+  label{font-size:12px; color:var(--muted); display:block; margin-bottom:4px;}
+  input[type="number"]{width:110px; padding:8px; border:1px solid var(--line); border-radius:10px;}
+  button{appearance:none; border:0; border-radius:10px; padding:9px 14px; background:var(--ink); color:#fff; font-weight:600; cursor:pointer;}
+  button:disabled{opacity:.6; cursor:not-allowed;}
+  .hint{font-size:12px; color:var(--muted); margin-left:auto;}
+  .summary{margin-top:10px; font-size:14px;}
+  .table-wrap{overflow:auto; margin-top:12px; border:1px solid var(--line); border-radius:12px; background:#fff;}
+  table{border-collapse:collapse; width:100%; min-width:680px;}
+  th,td{padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; font-size:14px;}
+  th{background:#f9fafb; text-align:left; position:sticky; top:0;}
+  code{background:#f3f4f6; padding:2px 6px; border-radius:8px;}
+  .true{color:var(--ok); font-weight:700;}
+  .false{color:var(--bad); font-weight:700;}
+  .row-meta{color:var(--muted); font-size:12px;}
+  .bar{display:inline-block; height:8px; background:#c7d2fe; border-radius:4px; margin-left:6px; min-width: 4px;}
+  .mono{font-family: ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;}
+  .progress{height:6px; background:#e5e7eb; border-radius:99px; overflow:hidden; margin-top:8px;}
+  .progress > div{height:100%; background:linear-gradient(90deg,#60a5fa,#60f5a5); width:0%;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Chip Distributions on a 3-Regular Tree</h1>
+  <div class="card">
+    <div class="controls">
+      <div>
+        <label>Compute up to N (n = 1..N)</label>
+        <input id="nInput" type="number" min="1" max="2020" step="1" value="25" />
+      </div>
+      <div>
+        <label>Iteration safety cap (per n)</label>
+        <input id="capInput" type="number" min="100" max="5000000" step="100" value="2000000" />
+      </div>
+      <button id="runBtn">Compute</button>
+      <button id="csvBtn" disabled>Download CSV</button>
+      <div class="hint">Tip: values up to 200 are near-instant; higher N may take longer.</div>
+    </div>
+
+    <div class="progress" aria-hidden="true"><div id="progBar"></div></div>
+    <div class="summary" id="summary"></div>
+
+    <div class="table-wrap">
+      <table id="resultsTable" aria-label="results">
+        <thead>
+          <tr>
+            <th style="width:80px">n</th>
+            <th style="width:100px">All distinct?</th>
+            <th>Depth distribution (depth:count)</th>
+            <th style="width:220px">Details</th>
+          </tr>
+        </thead>
+        <tbody id="tbody">
+          <tr><td colspan="4" style="text-align:center; color:#6b7280; padding:20px">No results yet. Click <strong>Compute</strong>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ===== Model: Infinite 3-regular tree ===== */
+function neighbors(u) {
+  if (u === "") return ["a","b","c"];     // root → 3 children
+  const parent = u.slice(0,-1);
+  return [parent, u+"l", u+"r"];          // parent + 2 children
+}
+const depthOf = (u) => u.length;
+
+/* ===== Simulation: synchronous chip-firing until stable ===== */
+function simulate(n, maxIters = 2_000_000) {
+  const counts = new Map([["", n]]);  // node → chips
+  let active = new Set();
+  if (n >= 3) active.add("");
+
+  let iters = 0;
+  while (active.size) {
+    if (++iters > maxIters) throw new Error("Iteration cap exceeded; possible non-termination.");
+    const deltas = new Map();
+    const add = (k, v) => deltas.set(k, (deltas.get(k) || 0) + v);
+
+    // fire all active nodes (exactly 3 chips out)
+    for (const u of active) {
+      add(u, -3);
+      for (const v of neighbors(u)) add(v, 1);
+    }
+
+    // apply deltas, build next active set
+    const nextActive = new Set();
+    for (const [u, dv] of deltas.entries()) {
+      const nv = (counts.get(u) || 0) + dv;
+      if (nv === 0) counts.delete(u);
+      else {
+        counts.set(u, nv);
+        if (nv >= 3) nextActive.add(u);
+      }
+    }
+    active = nextActive;
+  }
+
+  return counts; // stable configuration
+}
+
+/* ===== Utilities ===== */
+function allDistinct(counts) {
+  for (const c of counts.values()) if (c > 1) return false;
+  return true;
+}
+function depthDistribution(counts) {
+  const hist = new Map();
+  for (const [id, c] of counts.entries()) {
+    const d = depthOf(id);
+    hist.set(d, (hist.get(d) || 0) + c);
+  }
+  // return sorted array of [depth, count]
+  return Array.from(hist.entries()).sort((a,b)=>a[0]-b[0]);
+}
+function formatDist(arr) {
+  return arr.map(([d,c]) => `${d}:${c}`).join(", ");
+}
+
+/* ===== UI Wiring ===== */
+const nInput   = document.getElementById("nInput");
+const capInput = document.getElementById("capInput");
+const runBtn   = document.getElementById("runBtn");
+const csvBtn   = document.getElementById("csvBtn");
+const tbody    = document.getElementById("tbody");
+const summary  = document.getElementById("summary");
+const progBar  = document.getElementById("progBar");
+
+let lastResults = []; // {n, ok, distArray, occupied, maxLoad, maxDepth}
+
+function setProgress(pct) {
+  progBar.style.width = `${pct}%`;
+}
+
+function renderSummary() {
+  if (!lastResults.length) { summary.textContent = ""; return; }
+  const total = lastResults.length;
+  const okCount = lastResults.filter(r => r.ok).length;
+  summary.innerHTML = `
+    <strong>Summary:</strong> TRUE = <span class="true">${okCount}</span> / ${total},
+    FALSE = <span class="false">${total - okCount}</span>
+  `;
+}
+
+function renderTable() {
+  if (!lastResults.length) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:#6b7280; padding:20px">
+      No results yet. Click <strong>Compute</strong>.
+    </td></tr>`;
+    return;
+  }
+  tbody.innerHTML = "";
+  const maxDepthSeen = Math.max(...lastResults.map(r => r.maxDepth), 0);
+
+  for (const r of lastResults) {
+    const tr = document.createElement("tr");
+
+    const tdN = document.createElement("td");
+    tdN.innerHTML = `<span class="mono">${r.n}</span>`;
+    tr.appendChild(tdN);
+
+    const tdOK = document.createElement("td");
+    tdOK.innerHTML = r.ok ? `<span class="true">True</span>` : `<span class="false">False</span>`;
+    tr.appendChild(tdOK);
+
+    const tdDist = document.createElement("td");
+    tdDist.innerHTML = `<code>${formatDist(r.distArray)}</code>`;
+    tr.appendChild(tdDist);
+
+    const tdMeta = document.createElement("td");
+    tdMeta.innerHTML = `
+      <div class="row-meta">
+        occupied: ${r.occupied} • max_load: ${r.maxLoad} • max_depth: ${r.maxDepth}
+      </div>
+      <div aria-hidden="true">
+        ${(() => {
+          // little depth bars
+          const total = r.distArray.reduce((s, [,c]) => s + c, 0) || 1;
+          return r.distArray.map(([d,c]) => {
+            const pct = Math.max(4, Math.round((c/total)*100));
+            return `<span class="mono">d${d}</span><span class="bar" style="width:${pct}px"></span>`;
+          }).join(" ");
+        })()}
+      </div>
+    `;
+    tr.appendChild(tdMeta);
+
+    tbody.appendChild(tr);
+  }
+}
+
+function toCSV(rows) {
+  const header = ["n","all_distinct","occupied","max_load","max_depth","depth_distribution"];
+  const escape = (s) => `"${String(s).replace(/"/g, '""')}"`;
+  const lines = [header.join(",")];
+  for (const r of rows) {
+    const dist = r.distArray.map(([d,c]) => `${d}:${c}`).join("|");
+    lines.push([r.n, r.ok, r.occupied, r.maxLoad, r.maxDepth, dist].map(escape).join(","));
+  }
+  return lines.join("\n");
+}
+
+csvBtn.addEventListener("click", () => {
+  const csv = toCSV(lastResults);
+  const blob = new Blob([csv], {type: "text/csv;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "chip_distributions.csv";
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+
+/* Run all n = 1..N without freezing UI (chunked loop) */
+runBtn.addEventListener("click", () => {
+  const N = Math.max(1, Math.min(2020, parseInt(nInput.value, 10) || 1));
+  const CAP = Math.max(100, Math.min(5_000_000, parseInt(capInput.value, 10) || 2_000_000));
+  lastResults = []; renderTable(); renderSummary(); csvBtn.disabled = true; setProgress(0);
+  runBtn.disabled = true;
+
+  const batchSize = 10; // adjust for responsiveness
+  let cur = 1;
+
+  function runBatch() {
+    const start = cur;
+    const end = Math.min(N, cur + batchSize - 1);
+    for (let n = start; n <= end; n++) {
+      const finalCounts = simulate(n, CAP);
+      let ok = true, occupied = 0, maxLoad = 0, maxDepth = 0;
+
+      occupied = finalCounts.size;
+      for (const [id, c] of finalCounts.entries()) {
+        if (c > 1) ok = false;
+        if (c > maxLoad) maxLoad = c;
+        const d = depthOf(id);
+        if (d > maxDepth) maxDepth = d;
+      }
+      const distArray = depthDistribution(finalCounts);
+
+      lastResults.push({ n, ok, distArray, occupied, maxLoad, maxDepth });
+    }
+
+    cur = end + 1;
+    setProgress(Math.round((cur - 1) / N * 100));
+    renderSummary(); renderTable();
+
+    if (cur <= N) {
+      setTimeout(runBatch, 0); // yield to keep UI responsive
+    } else {
+      runBtn.disabled = false;
+      csvBtn.disabled = false;
+    }
+  }
+  runBatch();
+});
+</script>
+</body>
+</html>
